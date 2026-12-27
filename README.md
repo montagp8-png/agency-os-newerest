@@ -8,6 +8,9 @@ A private, single-tenant beta. The operator side sits behind allowlisted GitHub 
 
 ## Setup
 
+Use Node.js 22.24.x or 24.22.x (the versions tested in CI). `.nvmrc` selects
+22.24 for local development.
+
 ```bash
 cp .env.example .env.local
 # In .env.local: replace AUTH_SECRET, and set AGENCYOS_ENABLE_DEMO_AUTH=true
