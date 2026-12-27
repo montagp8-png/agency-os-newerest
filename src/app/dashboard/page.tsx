@@ -3,35 +3,69 @@ import { redirect } from "next/navigation";
 import { auth, signOut } from "@/auth";
 import { Button } from "@/components/ui/button";
 import { getSessionContext } from "@/lib/auth/session-context";
+import { toAuthSession } from "@/lib/auth/to-auth-session";
 import { resolveDashboardAccess } from "@/lib/auth/dashboard-access";
 import { connectMongo } from "@/lib/db/mongodb";
 import { pilotEnabled } from "@/lib/operator-pilot/config";
 import { getLinearRuntime } from "@/lib/linear/get-linear-runtime";
+import { handleListClients } from "@/lib/clients/clients-api";
+import { getClientService } from "@/lib/clients/get-client-service";
+import { handleListProjectsForClient } from "@/lib/projects/projects-api";
+import { getProjectService } from "@/lib/projects/get-project-service";
+import { getPolicyGateService } from "@/lib/policy-gates/get-policy-gate-service";
+import { handleListPolicyGates } from "@/lib/policy-gates/policy-gates-api";
+import type { PolicyGate } from "@/lib/policy-gates/schemas";
+import type { Project } from "@/lib/projects/schemas";
 
 export const dynamic = "force-dynamic";
 
+type DashboardProject = { project: Project; clientName: string };
+
 const DashboardPage = async () => {
-  const session = await auth();
-  const context = getSessionContext(
-    session?.user
-      ? {
-          user: {
-            id: session.user.id,
-            role: session.user.role,
-            tenantId: session.user.tenantId,
-          },
-        }
-      : null,
-  );
+  const authSession = toAuthSession(await auth());
+  const context = getSessionContext(authSession);
   const access = resolveDashboardAccess(context);
 
   if (access.status === "redirect") {
     redirect(access.to);
   }
 
-  const mongo = await connectMongo();
-  const { syncLogs } = await getLinearRuntime();
-  const recentSyncLogs = await syncLogs.listByTenant(context!.tenantId, 10);
+  const [mongo, { syncLogs }, clientService, projectService, gateService] =
+    await Promise.all([
+      connectMongo(),
+      getLinearRuntime(),
+      getClientService(),
+      getProjectService(),
+      getPolicyGateService(),
+    ]);
+  const [recentSyncLogs, listedClients, listedGates] = await Promise.all([
+    syncLogs.listByTenant(context!.tenantId, 10),
+    handleListClients({ session: authSession, service: clientService }),
+    handleListPolicyGates({
+      session: authSession,
+      service: gateService,
+      pendingOnly: true,
+    }),
+  ]);
+  const clients = listedClients.status === 200 ? listedClients.body : [];
+  const projectsByClient = await Promise.all(
+    clients.map(async (client) => {
+      const listedProjects = await handleListProjectsForClient({
+        session: authSession,
+        service: projectService,
+        clientId: client.id,
+      });
+      return listedProjects.status === 200
+        ? listedProjects.body.map((project) => ({
+            project,
+            clientName: client.name,
+          }))
+        : [];
+    }),
+  );
+  const projects = projectsByClient.flat();
+  const pendingGates: PolicyGate[] =
+    listedGates.status === 200 ? listedGates.body : [];
 
   return (
     <main className="mx-auto flex min-h-screen max-w-5xl flex-col gap-8 px-6 py-10">
@@ -127,6 +161,90 @@ const DashboardPage = async () => {
           <p className="mt-1 font-medium text-slate-900">
             {mongo.ready ? "ready" : "not ready"}
           </p>
+        </div>
+      </section>
+
+      <section className="grid gap-6 lg:grid-cols-2">
+        <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-lg font-semibold text-slate-900">
+              Projects ({projects.length})
+            </h2>
+            <Link
+              href="/dashboard/clients"
+              className="text-sm font-medium text-teal-800 underline"
+            >
+              All clients
+            </Link>
+          </div>
+          {projects.length === 0 ? (
+            <p className="mt-3 text-sm text-slate-600">No projects yet.</p>
+          ) : (
+            <ul className="mt-3 divide-y divide-slate-100">
+              {projects.map(({ project, clientName }) => (
+                <li key={project.id} className="py-3">
+                  <Link
+                    href={`/dashboard/projects/${encodeURIComponent(project.id)}`}
+                    className="font-medium text-teal-800 hover:underline"
+                  >
+                    {project.name}
+                  </Link>
+                  <p className="mt-1 text-sm text-slate-600">
+                    {clientName} · Budget {project.budget} · Spend {project.spend}
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    {project.timelineStart} → {project.timelineEnd}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-lg font-semibold text-slate-900">
+              Pending approvals ({pendingGates.length})
+            </h2>
+            <Link
+              href="/dashboard/policy-gates"
+              className="text-sm font-medium text-teal-800 underline"
+            >
+              Approval queue
+            </Link>
+          </div>
+          {pendingGates.length === 0 ? (
+            <p className="mt-3 text-sm text-slate-600">
+              No pending approvals.
+            </p>
+          ) : (
+            <ul className="mt-3 divide-y divide-slate-100">
+              {pendingGates.map((gate) => (
+                <li key={gate.id} className="py-3">
+                  <Link
+                    href={`/dashboard/policy-gates?gateId=${encodeURIComponent(gate.id)}`}
+                    className="font-medium text-teal-800 hover:underline"
+                  >
+                    {gate.actionType.replaceAll("_", " ")}
+                  </Link>
+                  <p className="mt-1 text-sm text-slate-600">
+                    Requested by {gate.requestedBy}
+                    {gate.projectId ? (
+                      <>
+                        {" · "}
+                        <Link
+                          href={`/dashboard/projects/${encodeURIComponent(gate.projectId)}`}
+                          className="text-teal-800 underline"
+                        >
+                          Open project
+                        </Link>
+                      </>
+                    ) : null}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       </section>
 
