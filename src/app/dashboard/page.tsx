@@ -15,11 +15,8 @@ import { getProjectService } from "@/lib/projects/get-project-service";
 import { getPolicyGateService } from "@/lib/policy-gates/get-policy-gate-service";
 import { handleListPolicyGates } from "@/lib/policy-gates/policy-gates-api";
 import type { PolicyGate } from "@/lib/policy-gates/schemas";
-import type { Project } from "@/lib/projects/schemas";
 
 export const dynamic = "force-dynamic";
-
-type DashboardProject = { project: Project; clientName: string };
 
 const DashboardPage = async () => {
   const authSession = toAuthSession(await auth());
